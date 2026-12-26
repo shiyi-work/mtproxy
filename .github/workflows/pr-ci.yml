@@ -1,0 +1,48 @@
+name: Project PR CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+  merge_group:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: project-pr-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Project PR CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: 检出待合并的提交
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 校验提交与项目内容
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          # 只解析脚本和镜像构建上下文，不启动容器、服务或安装程序。
+          for file in mtproxy.sh mtproxy-entrypoint.sh; do
+            bash --noprofile --norc -n "$file"
+          done
+          python3 -I - <<'PY'
+          from pathlib import Path
+          import re
+
+          text = Path("Dockerfile").read_text(encoding="utf-8")
+          if not re.search(r"(?im)^FROM\s+\S+", text) or not re.search(r"(?im)^COPY\s+\.\s+\S+", text):
+              raise SystemExit("镜像构建文件缺少基础镜像或项目上下文")
+          for name in ("mtproxy.sh", "mtproxy-entrypoint.sh"):
+              script = Path(name).read_bytes()
+              if not script.startswith(b"#!/bin/bash\n") or b"\r" in script:
+                  raise SystemExit(f"{name} 的解释器声明或换行不兼容 Linux")
+              if not any(line.strip() and not line.lstrip().startswith(b"#") for line in script.splitlines()):
+                  raise SystemExit(f"{name} 缺少脚本正文")
+          PY
